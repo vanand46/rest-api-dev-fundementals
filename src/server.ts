@@ -1,0 +1,23 @@
+import express from "express";
+import cookieParser from "cookie-parser";
+import { AppError } from "./errors/app-error.js";
+import { errorHandler } from "./middleware/error-handler.js";
+
+const app = express();
+app.use(express.json());
+app.use(cookieParser());
+
+app.get("/api/health", (_req, res) => {
+  res.json({ status: "ok", timestamp: new Date().toISOString() });
+});
+
+app.get("/api/test-error", (_req, _res, next) => {
+  next(new AppError(404, "RESOURCE_NOT_FOUND", "Requested item does not exist"));
+});
+
+app.use(errorHandler);
+
+const PORT = Number(process.env.port ?? 3000);
+app.listen(PORT, () =>{
+ console.log(`Server running on http://localhost:${PORT}`);
+});
