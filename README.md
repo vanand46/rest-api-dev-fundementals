@@ -2,7 +2,7 @@
 
 A hands-on backend API built in **strict TypeScript** and **Express**, covering core REST API architecture patterns from scratch — keeping every design choice, security boundary, and trade-off clear and deliberate.
 
-> **Current Status:** Phases **1, 2 & 3** are done and working. Phases **4 & 5** are planned.
+> **Current Status:** Phases **1, 2 & 3** are done and working. Phase **4** (Rate Limiting) is next, followed by Phase **5**.
 
 ---
 
@@ -48,7 +48,7 @@ src/
 | **Phase 1** | Strict TypeScript + Express setup + Centralized `AppError` handling | Done |
 | **Phase 2** | Reusable Zod request validation & response contract guardrail | Done |
 | **Phase 3** | JWT Access Token (15m) + `HttpOnly` Refresh Token (7d) with rotation/revocation | Done |
-| **Phase 4** | Sliding-window Rate Limiting (`express-rate-limit`) | Planned |
+| **Phase 4** | Rate Limiting (`express-rate-limit`) | Next |
 | **Phase 5** | Typed Server-Sent Events (`GET /api/stream`) with disconnect cleanup | Planned |
 
 ---
@@ -87,8 +87,21 @@ src/
 - **Type safety:** `src/types/express.d.ts` uses module augmentation (`declare global` → `namespace Express` → `interface Request`) to add optional `user?: AuthUser` without touching `node_modules`.
 - **Production swap:** In-memory `Map`/`Set` and demo user will be replaced with **PostgreSQL** (`bcrypt`/`argon2`) and **Redis** (shared refresh token store across instances).
 
-### Phase 4 — Sliding-Window Rate Limiting *(Planned)*
-- Rate-limit endpoints (especially `/api/auth/login` and `/api/auth/refresh`) with `express-rate-limit`.
+### Phase 4 — Rate Limiting *(Next)*
+- **Planned files:** `src/middleware/rate-limit.ts`, wired in `src/server.ts`
+- **Why rate limiting is required:**
+  - Stops **brute-force attacks** (like guessing passwords on `/api/auth/login`).
+  - Protects the server from **traffic spikes, scraping, and DDoS/abuse** so one noisy client cannot slow down the API for everyone else.
+  - Controls **infrastructure and downstream costs** (CPU, DB queries, and paid external/AI API calls).
+- **Tiered limits:** Instead of one global limit, routes get separate limits based on risk:
+  - `apiLimiter` — broader limit for general routes like `/api/tasks` (e.g. `100` requests / `15m`).
+  - `authLimiter` — strict limit for `/api/auth` (e.g. `5` requests / `1m` locally, tuned higher window in prod) to stop brute-force login and refresh spam.
+- **Health checks excluded:** `/api/health` stays unthrottled so load-balancer and uptime probes never receive `429`.
+- **Middleware order:** `apiLimiter` runs **before** `requireAuth` so invalid/missing token spam still counts against the caller's quota.
+- **Consistent error contract:** Custom `handler` calls `next(new AppError(429, "RATE_LIMIT_EXCEEDED", ...))` so rate-limit failures follow the same `{ error: { code, message } }` shape from Phase 1.
+- **Standard headers:** Enables `standardHeaders: true` (`RateLimit-*`) and disables deprecated `X-RateLimit-*` headers so clients know remaining quota and retry timing.
+- **Fixed vs sliding window:** `express-rate-limit` uses a fixed window by default; for smoother burst control across multiple instances in production, move the counter to **Redis** (`rate-limit-redis` or sorted-set/Lua sliding window).
+- **Behind a reverse proxy:** Configure `app.set("trust proxy", 1)` behind Nginx/ALB/Cloudflare so limits track the real client IP, not the proxy IP.
 
 ### Phase 5 — Typed Server-Sent Events *(Planned)*
 - One-way streaming at `GET /api/stream` with `req.on("close")` cleanup to prevent connection/memory leaks.
