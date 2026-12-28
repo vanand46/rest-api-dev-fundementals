@@ -5,6 +5,7 @@ import { errorHandler } from "./middleware/error-handler.js";
 import { tasksRouter } from "./routes/tasks.js";
 import { authRouter } from "./routes/auth.js";
 import { requireAuth } from "./middleware/require-auth.js";
+import { apiLimiter, authLimiter } from "./middleware/rate-limit.js";
 
 const app = express();
 app.use(express.json());
@@ -19,8 +20,8 @@ app.get("/api/test-error", (_req, _res, next) => {
 });
 
 
-app.use("/api/auth", authRouter);
-app.use("/api/tasks", requireAuth, tasksRouter);
+app.use("/api/auth", authLimiter, authRouter);
+app.use("/api/tasks", apiLimiter, requireAuth, tasksRouter);
 
 app.use(errorHandler);
 
