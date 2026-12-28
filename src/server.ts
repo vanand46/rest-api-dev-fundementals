@@ -3,6 +3,8 @@ import cookieParser from "cookie-parser";
 import { AppError } from "./errors/app-error.js";
 import { errorHandler } from "./middleware/error-handler.js";
 import { tasksRouter } from "./routes/tasks.js";
+import { authRouter } from "./routes/auth.js";
+import { requireAuth } from "./middleware/require-auth.js";
 
 const app = express();
 app.use(express.json());
@@ -16,7 +18,9 @@ app.get("/api/test-error", (_req, _res, next) => {
   next(new AppError(404, "RESOURCE_NOT_FOUND", "Requested item does not exist"));
 });
 
-app.use("/api/tasks", tasksRouter);
+
+app.use("/api/auth", authRouter);
+app.use("/api/tasks", requireAuth, tasksRouter);
 
 app.use(errorHandler);
 
