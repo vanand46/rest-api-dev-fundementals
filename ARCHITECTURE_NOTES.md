@@ -47,7 +47,16 @@ Short reference notes for the key design points in this project.
 
 ---
 
-## 5. Function Style
+## 5. Server-Sent Events — SSE (`src/routes/stream.ts`)
+- **Why SSE over WebSockets:** Best fit for one-way updates (live status, dashboards, LLM token streaming). Works over standard HTTP/2 and auto-reconnects via `EventSource`.
+- **Wire format:** `event: <name>\ndata: <json>\n\n` (blank line `\n\n` ends each event).
+- **Proxy buffering:** Set `X-Accel-Buffering: no` and call `res.flushHeaders()` so Nginx/ALB pushes chunks live instead of holding them until the stream ends.
+- **Disconnect cleanup:** Tie `req.on("close")` to an `AbortController` (plus `clearInterval`) so a closed tab immediately stops timers, DB cursors, or upstream LLM API calls — avoiding memory leaks and wasted token spend.
+- **Browser auth note:** Native `EventSource` cannot send custom `Authorization: Bearer` headers. Use `fetch()` streaming with `ReadableStream` when sending Bearer tokens, or authenticate via `HttpOnly` cookie.
+
+---
+
+## 6. Function Style
 - Top-level helpers/middleware use `function` declarations (hoisted, clean to scan, named stack traces).
 - Inline callbacks use arrow functions (`=>`).
 - None of these auth/middleware helpers use `this`, so both behave the same.

@@ -2,7 +2,7 @@
 
 A hands-on backend API built in **strict TypeScript** and **Express**, covering core REST API architecture patterns from scratch — keeping every design choice, security boundary, and trade-off clear and deliberate.
 
-> **Current Status:** Phases **1, 2 & 3** are done and working. Phase **4** (Rate Limiting) is next, followed by Phase **5**.
+> **Current Status:** Phases **1, 2, 3 & 4** are done and working. Phase **5** (Typed SSE) is next.
 
 ---
 
@@ -48,8 +48,8 @@ src/
 | **Phase 1** | Strict TypeScript + Express setup + Centralized `AppError` handling | Done |
 | **Phase 2** | Reusable Zod request validation & response contract guardrail | Done |
 | **Phase 3** | JWT Access Token (15m) + `HttpOnly` Refresh Token (7d) with rotation/revocation | Done |
-| **Phase 4** | Rate Limiting (`express-rate-limit`) | Next |
-| **Phase 5** | Typed Server-Sent Events (`GET /api/stream`) with disconnect cleanup | Planned |
+| **Phase 4** | Rate Limiting (`express-rate-limit`) | Done |
+| **Phase 5** | Typed Server-Sent Events (`GET /api/stream`) with disconnect cleanup | Next |
 
 ---
 
@@ -87,8 +87,8 @@ src/
 - **Type safety:** `src/types/express.d.ts` uses module augmentation (`declare global` → `namespace Express` → `interface Request`) to add optional `user?: AuthUser` without touching `node_modules`.
 - **Production swap:** In-memory `Map`/`Set` and demo user will be replaced with **PostgreSQL** (`bcrypt`/`argon2`) and **Redis** (shared refresh token store across instances).
 
-### Phase 4 — Rate Limiting *(Next)*
-- **Planned files:** `src/middleware/rate-limit.ts`, wired in `src/server.ts`
+### Phase 4 — Rate Limiting *(Done)*
+- **Files:** `src/middleware/rate-limit.ts`, wired in `src/server.ts`
 - **Why rate limiting is required:**
   - Stops **brute-force attacks** (like guessing passwords on `/api/auth/login`).
   - Protects the server from **traffic spikes, scraping, and DDoS/abuse** so one noisy client cannot slow down the API for everyone else.
@@ -103,8 +103,11 @@ src/
 - **Fixed vs sliding window:** `express-rate-limit` uses a fixed window by default; for smoother burst control across multiple instances in production, move the counter to **Redis** (`rate-limit-redis` or sorted-set/Lua sliding window).
 - **Behind a reverse proxy:** Configure `app.set("trust proxy", 1)` behind Nginx/ALB/Cloudflare so limits track the real client IP, not the proxy IP.
 
-### Phase 5 — Typed Server-Sent Events *(Planned)*
-- One-way streaming at `GET /api/stream` with `req.on("close")` cleanup to prevent connection/memory leaks.
+### Phase 5 — Typed Server-Sent Events *(Next)*
+- **Planned files:** `src/schemas/stream.schema.ts`, `src/routes/stream.ts`, wired in `src/server.ts`
+- **Why SSE:** Standard transport for one-way real-time updates and LLM token streaming. Simpler than WebSockets, works over standard HTTP/2, and supports auto-reconnect via browser `EventSource`.
+- **Disable proxy buffering:** Set `X-Accel-Buffering: no` and call `res.flushHeaders()` so Nginx/ALB sends chunks immediately instead of buffering until the stream ends.
+- **Disconnect cleanup with `AbortController`:** Tie `req.on("close")` to an `AbortController` (and clear timers) so closing the browser tab stops timers, DB cursors, or upstream LLM API calls right away — preventing memory leaks and wasted token spend.
 
 ---
 
