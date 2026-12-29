@@ -2,7 +2,7 @@
 
 A hands-on backend API built in **strict TypeScript** and **Express**, covering core REST API architecture patterns from scratch — keeping every design choice, security boundary, and trade-off clear and deliberate.
 
-> **Current Status:** Phases **1, 2, 3 & 4** are done and working. Phase **5** (Typed SSE) is next.
+> **Current Status:** All **5 phases** are implemented and working. See [ARCHITECTURE_NOTES.md](ARCHITECTURE_NOTES.md) for standalone concept notes.
 
 ---
 
@@ -12,7 +12,7 @@ A hands-on backend API built in **strict TypeScript** and **Express**, covering 
 - **Framework:** Express 5 (`express`)
 - **Validation:** Zod 4 (`zod`)
 - **Auth:** `jsonwebtoken`, `cookie-parser`
-- **Rate Limiting (Phase 4):** `express-rate-limit`
+- **Rate Limiting:** `express-rate-limit`
 - **Tooling:** `pnpm`, `tsx watch`
 
 ---
@@ -27,12 +27,15 @@ src/
 │   └── app-error.ts          # Custom operational error class (AppError)
 ├── middleware/
 │   ├── error-handler.ts      # Centralized Express error handler
+│   ├── rate-limit.ts         # Tiered API & auth rate limiters
 │   ├── require-auth.ts       # Bearer Access Token guard middleware
 │   └── validate.ts           # Zod request validation + response guardrail
 ├── routes/
 │   ├── auth.ts               # /api/auth/login, /refresh, /logout
+│   ├── stream.ts             # Protected SSE stream (GET /api/stream)
 │   └── tasks.ts              # Protected task routes (POST /api/tasks, GET /api/tasks/:id)
 ├── schemas/
+│   ├── stream.schema.ts      # Zod schema & inferred TS type for SSE events
 │   └── task.schema.ts        # Shared Zod schemas & inferred TS types
 ├── types/
 │   └── express.d.ts          # Express.Request module augmentation for req.user
@@ -49,7 +52,7 @@ src/
 | **Phase 2** | Reusable Zod request validation & response contract guardrail | Done |
 | **Phase 3** | JWT Access Token (15m) + `HttpOnly` Refresh Token (7d) with rotation/revocation | Done |
 | **Phase 4** | Rate Limiting (`express-rate-limit`) | Done |
-| **Phase 5** | Typed Server-Sent Events (`GET /api/stream`) with disconnect cleanup | Next |
+| **Phase 5** | Typed Server-Sent Events (`GET /api/stream`) with disconnect cleanup | Done |
 
 ---
 
@@ -103,8 +106,8 @@ src/
 - **Fixed vs sliding window:** `express-rate-limit` uses a fixed window by default; for smoother burst control across multiple instances in production, move the counter to **Redis** (`rate-limit-redis` or sorted-set/Lua sliding window).
 - **Behind a reverse proxy:** Configure `app.set("trust proxy", 1)` behind Nginx/ALB/Cloudflare so limits track the real client IP, not the proxy IP.
 
-### Phase 5 — Typed Server-Sent Events *(Next)*
-- **Planned files:** `src/schemas/stream.schema.ts`, `src/routes/stream.ts`, wired in `src/server.ts`
+### Phase 5 — Typed Server-Sent Events *(Done)*
+- **Files:** `src/schemas/stream.schema.ts`, `src/routes/stream.ts`, wired in `src/server.ts`
 - **Why SSE:** Standard transport for one-way real-time updates and LLM token streaming. Simpler than WebSockets, works over standard HTTP/2, and supports auto-reconnect via browser `EventSource`.
 - **Disable proxy buffering:** Set `X-Accel-Buffering: no` and call `res.flushHeaders()` so Nginx/ALB sends chunks immediately instead of buffering until the stream ends.
 - **Disconnect cleanup with `AbortController`:** Tie `req.on("close")` to an `AbortController` (and clear timers) so closing the browser tab stops timers, DB cursors, or upstream LLM API calls right away — preventing memory leaks and wasted token spend.
@@ -152,4 +155,15 @@ curl -s -b cookies.txt -c cookies.txt -X POST http://localhost:3000/api/auth/ref
 
 # Logout -> 204 No Content (revokes token and clears cookie)
 curl -s -i -b cookies.txt -c cookies.txt -X POST http://localhost:3000/api/auth/logout
+
+# Phase 4: Hit login 6 times in 1 min -> 6th returns 429 RATE_LIMIT_EXCEEDED
+for i in 1 2 3 4 5 6; do
+  curl -s -i -X POST http://localhost:3000/api/auth/login \
+    -H "Content-Type: application/json" \
+    -d '{"email":"anand@example.com","password":"wrong"}' | grep -E "HTTP/|RateLimit|error"
+done
+
+# Phase 5: Live SSE stream (-N disables curl buffering; Ctrl+C triggers AbortController cleanup)
+curl -N -H "Authorization: Bearer <ACCESS_TOKEN>" \
+  http://localhost:3000/api/stream
 ```

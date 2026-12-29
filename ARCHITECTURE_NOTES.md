@@ -1,62 +1,101 @@
 # Architecture Notes
 
-Short reference notes for the key design points in this project.
+Short, standalone reference notes on REST API design patterns and concepts.
 
 ---
 
-## 1. TypeScript `declare global` (`src/types/express.d.ts`)
-- Adding `export` makes a file a module (private scope). `declare global` lets TypeScript merge types into the global scope where `@types/express` lives.
-- `namespace Express` keeps Express's `Request` separate from global Web `fetch`'s `Request`.
-- Adds optional `user?: AuthUser` to `Request` at **compile time only** (no runtime JS, no changes in `node_modules`).
-- Optional (`?`) because public routes (`/api/health`, `/api/auth/login`) do not set `req.user`.
+## 1. TypeScript Module Augmentation & Contextual Typing
+- **Module Augmentation (`declare global`):** Any file with `export` is a private module. `declare global` merges types into the global scope (e.g. extending `Express.Request` with `user?: AuthUser`) without editing `node_modules`.
+- **`namespace`:** Groups related types to avoid name clashes (e.g. `Express.Request` vs global Web `fetch`'s `Request`). Compile-time only, zero runtime JS.
+- **Contextual Typing:** A TypeScript feature where TS reads the surrounding code to infer parameter types. Inline callbacks (`router.get("/", (req, res) => ...)`, `arr.map(n => ...)`) need no explicit types. Standalone functions need explicit parameter types.
+- **Schema-first Types (`z.infer`):** Infer TS types directly from runtime validation schemas (e.g. Zod) so runtime checks and compile-time types never drift apart.
 
 ---
 
-## 2. JWT Secrets & Tokens (`src/auth/tokens.ts`)
-- **Secrets (`JWT_ACCESS_SECRET`, `JWT_REFRESH_SECRET`):** Hardcoded values after `??` are only for local dev. In production, generate random keys (`openssl rand -hex 32`) and load from env vars / secret manager. Fail fast on startup if missing.
-- **Two separate secrets:** Stops an Access Token from being accepted as a Refresh Token.
-- **How JWT uses the secret:** Token has 3 parts: `header.payload.signature`. Payload is Base64-encoded (**not encrypted**). The secret is never appended — it is only used to create/verify the signature (`HMAC_SHA256`).
-- **`sub`:** Standard JWT field for unique user ID.
-- **Access Token (`15m`):** `{ sub, email, role }`, returned in JSON, kept in client memory (RAM), sent via `Authorization: Bearer`. Server does not store it (stateless).
-- **Refresh Token (`7d`):** `{ sub }` only, saved in `activeRefreshTokens` on server and sent in an `HttpOnly` cookie. Minimal payload avoids trusting stale `email`/`role`.
-- **`as unknown as AuthUser`:** Needed because `jwt.verify()` returns `string | JwtPayload`. Better upgrade: validate with Zod (`AuthUserSchema.parse(payload)`).
+## 2. Error Handling & Boundary Validation
+- **Operational vs unexpected errors:** Separate expected 4xx/5xx failures (custom `AppError`) from crashes. Log crashes internally, return a generic `500` to clients, and never leak stack traces.
+- **Centralized error middleware:** Register one error handler last so every endpoint returns the same `{ error: { code, message } }` shape.
+- **Validate both boundaries:** Validate incoming `body`, `query`, and `params` before handlers run, and validate outgoing responses with `safeParse` to strip internal fields and catch contract drift.
 
 ---
 
-## 3. Cookies, `HttpOnly` & Rotation (`src/routes/auth.ts`)
-- **Cookie vs `localStorage`:** Cookies can be set by server, auto-sent on HTTP requests, have expiry (`maxAge`), and can be hidden from JS (`httpOnly: true`). `localStorage` is always readable by JS (XSS risk).
-- **`HttpOnly`:** Blocks `document.cookie` in JS so XSS cannot steal the token. You can still see it in DevTools Network tab (that is normal).
-- **Other cookie flags:** `sameSite: "strict"` (CSRF protection), `secure: true` in prod (HTTPS only), `path: "/api/auth"` (not sent on `/api/tasks`).
-- **`clearCookie` path:** Must pass `{ path: "/api/auth" }` on logout, or the browser looks at `/` and does not delete the real cookie. Logout returns `204 No Content` (success, no body).
-- **Rotation:** Refresh Token updates only on `POST /api/auth/refresh` (every ~15m when AT expires or on page reload), not on every API call.
-- **`/refresh` checks both:** `activeRefreshTokens.has(token)` (revoked?) and `verifyRefreshToken(token)` (valid signature + within 7 days?). If user is inactive for 7+ days, they must log in again.
+## 3. JWT Secrets & Two-Token Auth
+- **Signing secrets:** Hardcoded fallbacks are for local dev only. In production, generate cryptographically random keys (`openssl rand -hex 32`), store them in env vars / secret manager, and fail fast on startup if missing.
+- **Separate secrets:** Use different keys for Access Token and Refresh Token so one can never be accepted as the other.
+- **How JWT uses the secret:** A JWT has 3 Base64 parts: `header.payload.signature`. The payload is readable (**not encrypted**). The secret is never appended; it signs and verifies the `signature` (`HMAC_SHA256`) to detect tampering without DB lookups.
+- **`sub`:** Standard JWT claim (RFC 7519) for unique user ID.
+- **Two-token split:**
+  - **Access Token (`15m`):** Carries `{ sub, email, role }`. Returned in JSON, stored in client memory (RAM), sent via `Authorization: Bearer`. Stateless on the server.
+  - **Refresh Token (`7d`):** Carries `{ sub }` only (avoids trusting stale roles in a 7-day cookie). Stored on server allowlist (Redis in prod) and sent in an `HttpOnly` cookie.
+- **Verify safety:** Avoid blind `as unknown as T` casts on decoded JWT payloads; parse with a runtime schema (Zod) instead.
 
 ---
 
-## 4. Rate Limiting (`src/middleware/rate-limit.ts`)
-- **Why needed:** Stops brute-force login attempts, handles traffic spikes/bots, and controls DB/API costs.
-- **Time math:** `15 * 60 * 1000` = 15 mins in ms (`900,000`). `7 * 24 * 60 * 60 * 1000` = 7 days in ms (`604,800,000`).
-- **Headers (`standardHeaders: true`):** `RateLimit-Limit` (max allowed), `RateLimit-Remaining` (left), `RateLimit-Reset` (seconds until reset). `legacyHeaders: false` hides old `X-RateLimit-*` headers.
-- **`handler`:** Sends `new AppError(429, "RATE_LIMIT_EXCEEDED", ...)` so error JSON matches Phase 1.
-- **`app.set("trust proxy", 1)`:** Put right after `const app = express()` in `server.ts` when behind Nginx/ALB/Cloudflare, so Express reads the real client IP from `X-Forwarded-For` instead of the proxy IP. Use exact hop count (`1`, `2`), not blind `true`.
-- **Shared NAT / office Wi-Fi / mobile CGNAT:** Many users share one public IP. In production:
-  - Public routes → higher IP limit.
-  - Login (`/api/auth/login`) → key by `IP + email`.
-  - Authenticated routes (`/api/tasks`) → key by user ID (`req.user.sub`).
-- **TODO:** Move rate-limit counters from Node memory to **Redis** (`rate-limit-redis` / Lua sliding window) so multiple server instances share one counter.
+## 4. Cookies, `HttpOnly` & Token Rotation
+- **Cookie vs `localStorage`:** Cookies can be set by the server, auto-sent on HTTP requests, expire via `maxAge`, and stay hidden from JS (`httpOnly`). `localStorage` is always readable by JS (XSS risk).
+- **`HttpOnly`:** Blocks `document.cookie` so XSS scripts cannot steal tokens. Browsers still show the cookie in DevTools Network tab; `HttpOnly` blocks **page JavaScript**, not the browser owner.
+- **Cookie flags:**
+  - `httpOnly: true` — hidden from JS.
+  - `sameSite: "strict"` — blocks cross-site sending (CSRF protection).
+  - `secure: true` — HTTPS only in production.
+  - `path: "/api/auth"` — restricts sending strictly to auth endpoints.
+- **Logout & `clearCookie`:** Browsers match cookies by **`name` + `domain` + `path`**. Always pass the same `path` when clearing, or the real cookie stays alive. Return **`204 No Content`** (success, no body).
+- **Rotation:** Refresh tokens rotate only on the separate `/refresh` call (when AT expires or on page reload), not on every API call. `/refresh` checks both **revocation** (allowlist) and **signature + expiry**.
 
 ---
 
-## 5. Server-Sent Events — SSE (`src/routes/stream.ts`)
-- **Why SSE over WebSockets:** Best fit for one-way updates (live status, dashboards, LLM token streaming). Works over standard HTTP/2 and auto-reconnects via `EventSource`.
-- **Wire format:** `event: <name>\ndata: <json>\n\n` (blank line `\n\n` ends each event).
-- **Proxy buffering:** Set `X-Accel-Buffering: no` and call `res.flushHeaders()` so Nginx/ALB pushes chunks live instead of holding them until the stream ends.
-- **Disconnect cleanup:** Tie `req.on("close")` to an `AbortController` (plus `clearInterval`) so a closed tab immediately stops timers, DB cursors, or upstream LLM API calls — avoiding memory leaks and wasted token spend.
-- **Browser auth note:** Native `EventSource` cannot send custom `Authorization: Bearer` headers. Use `fetch()` streaming with `ReadableStream` when sending Bearer tokens, or authenticate via `HttpOnly` cookie.
+## 5. Rate Limiting
+- **Why needed:** Stops brute-force login attempts, absorbs traffic spikes/bots, and controls server/DB/AI costs.
+- **Tiered limits:** Use stricter limits on auth routes (e.g. `5 / 1m`) and broader limits on general APIs (e.g. `100 / 15m`). Skip health-check routes (`/health`) so uptime probes never get `429`.
+- **Middleware order:** Run IP rate limiting **before** auth checks so invalid-token spam still counts against the caller's quota.
+- **Time math:** `15 * 60 * 1000` = `900,000` ms (15 mins). `7 * 24 * 60 * 60 * 1000` = `604,800,000` ms (7 days).
+- **Reverse proxy (`trust proxy`):** Behind Nginx/ALB/Cloudflare, set `app.set("trust proxy", <hop-count>)` so Express reads the real client IP from `X-Forwarded-For` instead of grouping everyone under the proxy IP. Use exact hop count (`1`, `2`), not blind `true`.
+- **Shared NAT / office Wi-Fi / mobile CGNAT:** Many users share one public IP. Key strategy:
+  - Public routes: higher IP limit.
+  - Login: `IP + email`.
+  - Authenticated routes: user ID (`sub`).
+- **Scaling:** Default in-memory counters work for 1 server only. Across multiple instances, use a shared **Redis** store (fixed window or sorted-set/Lua sliding window).
 
 ---
 
-## 6. Function Style
-- Top-level helpers/middleware use `function` declarations (hoisted, clean to scan, named stack traces).
-- Inline callbacks use arrow functions (`=>`).
-- None of these auth/middleware helpers use `this`, so both behave the same.
+## 6. Server-Sent Events (SSE) & TCP
+- **Why SSE over WebSockets:** Best for one-way updates (live status, dashboards, LLM token streaming). Works over standard HTTP/2 and auto-reconnects via `EventSource`.
+- **Wire format:** `event: <name>\ndata: <json>\n\n`. No special start marker; a single `\n` separates fields inside one event, and a blank line (`\n\n`) ends and dispatches the event.
+- **TCP flow (phone call model):** Normal REST opens TCP, sends full JSON, and hangs up (`res.end()`). SSE opens **one** TCP connection, sends headers immediately (`res.flushHeaders()`), and keeps writing chunks (`res.write(...)`) over the same open line without calling `res.end()`.
+- **Disable proxy buffering:** Imagine Nginx as a waiter between kitchen (server) and table (browser). By default it waits to fill a tray before delivering. `X-Accel-Buffering: no` forces it to deliver every chunk immediately.
+- **Disconnect cleanup:** Tie `req.on("close")` to an `AbortController` (and clear timers) so closing a tab stops timers, DB cursors, or upstream LLM API calls immediately.
+- **`AbortController`:** Built-in JS/Node object (no package needed) to cancel async work. `controller.abort()` is the stop button; pass `controller.signal` to `fetch()`, streams, or listeners (`addEventListener("abort", ...)`).
+- **Who closes the stream:** `\n\n` ends **one event**, not the stream. Ongoing streams (tickers, alerts) close when the client disconnects; finite streams (LLM replies, job progress) close when the server calls `res.end()`. Because `EventSource` auto-reconnects after a server close, send a final `event: done` and call `eventSource.close()` on the client.
+- **Browser auth note:** Native `EventSource` cannot send custom `Authorization: Bearer` headers. Use `fetch()` with `ReadableStream` for Bearer auth, or authenticate via `HttpOnly` cookie.
+
+---
+
+## 7. HTTP Headers Quick Reference
+
+### Request Headers (Client → Server)
+| Header | Purpose |
+| :--- | :--- |
+| `Content-Type: application/json` | Tells server to parse request body as JSON. |
+| `Authorization: Bearer <token>` | Carries short-lived Access Token for protected routes. |
+| `Cookie: <name>=<value>` | Browser auto-sends matching cookies (e.g. refresh token on auth routes). |
+| `X-Forwarded-For` | Added by reverse proxy to carry the real client IP. |
+
+### Response Headers (Server → Client)
+| Header | Purpose |
+| :--- | :--- |
+| `Content-Type: application/json` | Standard JSON API and error responses. |
+| `Set-Cookie` | Instructs browser to store or clear a cookie with security flags. |
+| `RateLimit-Limit` | Total requests allowed in current window. |
+| `RateLimit-Remaining` | Requests left before `429`. |
+| `RateLimit-Reset` | Seconds left until quota resets. |
+| `Content-Type: text/event-stream` | Marks response as SSE stream for `EventSource`. |
+| `Cache-Control: no-cache` | Stops browsers/proxies from caching or holding a live stream. |
+| `Connection: keep-alive` | Tells HTTP/1.1 not to close the TCP connection after headers. |
+| `X-Accel-Buffering: no` | Disables Nginx/proxy buffering so SSE chunks arrive live. |
+
+---
+
+## 8. Function Style
+- Top-level reusable helpers/middleware often use `function` declarations (hoisted, easy to scan, named stack traces).
+- Inline callbacks use arrow functions (`=>`, concise, lexical `this`).
+- Normal functions have their own `this`/`arguments` and support `new`; arrow functions inherit `this` from the outer scope.
