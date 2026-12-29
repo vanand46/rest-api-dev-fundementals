@@ -1,6 +1,7 @@
 import { Router, type Response } from "express";
 import { z } from "zod";
 import { AppError } from "../errors/app-error.js";
+import { env } from "../config/env.js";
 import { validateRequest } from "../middleware/validate.js";
 import {
     activeRefreshTokens,
@@ -27,7 +28,7 @@ const DEMO_USER: AuthUser = {
 function setRefreshCookie(res: Response, token: string): void {
     res.cookie("refreshToken", token, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
+        secure: env.isProduction,
         sameSite: "strict",
         path: "/api/auth", // Scope cookie strictly to auth endpoints
         maxAge: 7 * 24 * 60 * 60 * 1000,

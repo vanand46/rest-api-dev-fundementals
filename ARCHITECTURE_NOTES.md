@@ -99,3 +99,37 @@ Short, standalone reference notes on REST API design patterns and concepts.
 - Top-level reusable helpers/middleware often use `function` declarations (hoisted, easy to scan, named stack traces).
 - Inline callbacks use arrow functions (`=>`, concise, lexical `this`).
 - Normal functions have their own `this`/`arguments` and support `new`; arrow functions inherit `this` from the outer scope.
+
+---
+
+## 9. Infrastructure: Docker, PostgreSQL & Redis
+
+### Docker Compose Basics
+- Pin major image versions (e.g. `postgres:16-alpine`, `redis:7-alpine`) so every environment runs the same DB version. `alpine` keeps images small and fast.
+- `ports: "HOST:CONTAINER"` maps laptop ports to container ports.
+- `restart: unless-stopped` auto-restarts on crashes or reboots, except manual stops.
+- **Named volumes require two entries:** root-level `volumes:` declares the Docker-managed volume (no host path needed); service-level `volumes:` mounts it at the container path (e.g. `/var/lib/postgresql/data`). Bind mounts (`./dir:/dir`) skip the root declaration.
+
+### PostgreSQL vs Redis
+- **PostgreSQL (disk, SQL, ACID):** Primary source of truth for permanent data (`users`, `tasks`, `orders`). Must always have persistent storage (volume or managed DB).
+- **Redis (RAM, key-value, TTL):** Extremely fast store for temporary or auto-expiring data (cache, rate limits, refresh tokens, Pub/Sub). Complements PostgreSQL, never replaces it.
+
+### Redis Production Standard
+- **Managed & HA:** Prefer managed services (ElastiCache, Memorystore, Azure Cache, Upstash) with primary + replica failover so sessions survive node failures.
+- **Persistence by use case:**
+  - Pure cache: persistence off (rebuild from PostgreSQL).
+  - Sessions / tokens / queues: enable **AOF (`appendonly yes`, `appendfsync everysec`)** + RDB snapshots with a persistent volume.
+- **Memory & eviction (`maxmemory`):**
+  - Cache: `allkeys-lru` (evict least-recently-used keys).
+  - Sessions / tokens / queues: `noeviction` (never silently drop active sessions).
+- **Security:** Keep inside a private VPC/subnet, enable TLS (`rediss://`), and enforce auth/ACLs.
+- **TTLs & isolation:** Set expiry on every temporary key, and separate critical auth/session Redis from heavy caching when traffic grows.
+- **Fail-fast clients & health checks:** By default, `ioredis` queues commands forever when disconnected (`enableOfflineQueue: true`). Set `enableOfflineQueue: false`, `maxRetriesPerRequest: 1`, a short `connectTimeout`, and attach `redis.on("error", ...)` so health checks fail immediately instead of hanging load-balancer probes.
+- **Fail-fast env loading:** Keep all `process.env` reads in one config module and crash on startup if required variables are missing. In production, platform secrets are injected directly into `process.env` (no `.env` file); `dotenv` does not overwrite existing env vars.
+
+### Connection Pooling (RDBMS)
+- **Why pooling:** Opening a DB connection per query is slow (TCP + TLS + auth + DB process) and crashes the DB under spikes. A pool reuses a fixed set of open connections across requests — standard across all RDBMSs (PostgreSQL `Pool`, MySQL, HikariCP, SQLAlchemy).
+- **Container sizing formula:** `per-container max = (DB max_connections - safety buffer) / max replicas`. Keep ~10–20% free for migrations, monitoring, and rolling deploys.
+- **Keep it small:** Start around `5–10` per container and make it configurable via env var (`DB_POOL_MAX`). Too many connections slow Postgres down.
+- **High scale / serverless:** Put **PgBouncer** or **AWS RDS Proxy** in front of PostgreSQL so many containers share one small pool of real DB connections.
+- **SSL in production:** Always enable SSL for cloud DBs; prefer a verified CA cert (`rejectUnauthorized: true`) over `rejectUnauthorized: false`.

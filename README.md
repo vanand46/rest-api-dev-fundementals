@@ -2,7 +2,7 @@
 
 A hands-on backend API built in **strict TypeScript** and **Express**, covering core REST API architecture patterns from scratch — keeping every design choice, security boundary, and trade-off clear and deliberate.
 
-> **Current Status:** All **5 phases** are implemented and working. See [ARCHITECTURE_NOTES.md](ARCHITECTURE_NOTES.md) for standalone concept notes.
+> **Current Status:** **Day 1 (Phases 1–5)** and **Day 2 Phase 1** are done and working. Day 2 Phases **2–5** are planned. See [ARCHITECTURE_NOTES.md](ARCHITECTURE_NOTES.md) for standalone concept notes.
 
 ---
 
@@ -12,6 +12,7 @@ A hands-on backend API built in **strict TypeScript** and **Express**, covering 
 - **Framework:** Express 5 (`express`)
 - **Validation:** Zod 4 (`zod`)
 - **Auth:** `jsonwebtoken`, `cookie-parser`
+- **Databases & Config:** PostgreSQL 16 (`pg`), Redis 7 (`ioredis`), `dotenv`, Docker Compose
 - **Rate Limiting:** `express-rate-limit`
 - **Tooling:** `pnpm`, `tsx watch`
 
@@ -20,26 +21,34 @@ A hands-on backend API built in **strict TypeScript** and **Express**, covering 
 ## Project Structure
 
 ```text
-src/
-├── auth/
-│   └── tokens.ts             # JWT sign/verify helpers + in-memory refresh allowlist
-├── errors/
-│   └── app-error.ts          # Custom operational error class (AppError)
-├── middleware/
-│   ├── error-handler.ts      # Centralized Express error handler
-│   ├── rate-limit.ts         # Tiered API & auth rate limiters
-│   ├── require-auth.ts       # Bearer Access Token guard middleware
-│   └── validate.ts           # Zod request validation + response guardrail
-├── routes/
-│   ├── auth.ts               # /api/auth/login, /refresh, /logout
-│   ├── stream.ts             # Protected SSE stream (GET /api/stream)
-│   └── tasks.ts              # Protected task routes (POST /api/tasks, GET /api/tasks/:id)
-├── schemas/
-│   ├── stream.schema.ts      # Zod schema & inferred TS type for SSE events
-│   └── task.schema.ts        # Shared Zod schemas & inferred TS types
-├── types/
-│   └── express.d.ts          # Express.Request module augmentation for req.user
-└── server.ts                 # App wiring, middleware order, server startup
+.
+├── .env.example              # Safe env template (committed)
+├── docker-compose.yml        # Local PostgreSQL 16 + Redis 7 services
+└── src/
+    ├── auth/
+    │   └── tokens.ts         # JWT sign/verify helpers + in-memory refresh allowlist
+    ├── config/
+    │   └── env.ts            # Fail-fast env loader (centralized process.env)
+    ├── db/
+    │   ├── postgress.ts      # PostgreSQL connection pool + health query
+    │   └── redis.ts          # Redis client (fail-fast) + ping helper
+    ├── errors/
+    │   └── app-error.ts      # Custom operational error class (AppError)
+    ├── middleware/
+    │   ├── error-handler.ts  # Centralized Express error handler
+    │   ├── rate-limit.ts     # Tiered API & auth rate limiters
+    │   ├── require-auth.ts   # Bearer Access Token guard middleware
+    │   └── validate.ts       # Zod request validation + response guardrail
+    ├── routes/
+    │   ├── auth.ts           # /api/auth/login, /refresh, /logout
+    │   ├── stream.ts         # Protected SSE stream (GET /api/stream)
+    │   └── tasks.ts          # Protected task routes (POST /api/tasks, GET /api/tasks/:id)
+    ├── schemas/
+    │   ├── stream.schema.ts  # Zod schema & inferred TS type for SSE events
+    │   └── task.schema.ts    # Shared Zod schemas & inferred TS types
+    ├── types/
+    │   └── express.d.ts      # Express.Request module augmentation for req.user
+    └── server.ts             # App wiring, middleware order, deep health check
 ```
 
 ---
@@ -53,6 +62,16 @@ src/
 | **Phase 3** | JWT Access Token (15m) + `HttpOnly` Refresh Token (7d) with rotation/revocation | Done |
 | **Phase 4** | Rate Limiting (`express-rate-limit`) | Done |
 | **Phase 5** | Typed Server-Sent Events (`GET /api/stream`) with disconnect cleanup | Done |
+
+### Day 2 — PostgreSQL & Redis Roadmap
+
+| Phase | Pattern | Status |
+| :--- | :--- | :--- |
+| **Day 2 Phase 1** | Docker Compose (PostgreSQL + Redis), fail-fast `env.ts`, deep `/api/health` | Done |
+| **Day 2 Phase 2** | Users & Tasks tables in PostgreSQL + `bcrypt` password hashing | Planned |
+| **Day 2 Phase 3** | Indexing & `EXPLAIN ANALYZE` (Seq Scan vs Index Scan) | Planned |
+| **Day 2 Phase 4** | Transactions (`BEGIN / COMMIT / ROLLBACK`) & N+1 query fix | Planned |
+| **Day 2 Phase 5** | Redis refresh token allowlist (TTL), `rate-limit-redis`, Pub/Sub to SSE | Planned |
 
 ---
 
@@ -112,11 +131,21 @@ src/
 - **Disable proxy buffering:** Set `X-Accel-Buffering: no` and call `res.flushHeaders()` so Nginx/ALB sends chunks immediately instead of buffering until the stream ends.
 - **Disconnect cleanup with `AbortController`:** Tie `req.on("close")` to an `AbortController` (and clear timers) so closing the browser tab stops timers, DB cursors, or upstream LLM API calls right away — preventing memory leaks and wasted token spend.
 
+### Day 2 Phase 1 — Docker, Env, PostgreSQL & Redis Clients *(Done)*
+- **Files:** `docker-compose.yml`, `.env.example`, `src/config/env.ts`, `src/db/postgress.ts`, `src/db/redis.ts`, `src/server.ts`
+- **Local infra:** Docker Compose runs pinned `postgres:16-alpine` (with named volume `pgdata`) and `redis:7-alpine`.
+- **Centralized fail-fast env:** All `process.env` reads live in `src/config/env.ts`. Missing required vars throw immediately on startup. `.env` stays ignored by Git; `.env.example` documents required keys.
+- **Connection pooling:** `pg` `Pool` reuses up to `max: 10` connections instead of connecting per query; SSL is enabled when `env.isProduction` is true.
+- **Fail-fast Redis:** Configured `enableOfflineQueue: false`, `maxRetriesPerRequest: 1`, `connectTimeout: 2000`, and an `error` listener so stopped Redis fails immediately instead of hanging requests.
+- **Deep health check:** `GET /api/health` runs `SELECT 1` and `redis.ping()` in parallel and returns `500` cleanly through `errorHandler` if either service is down.
+
 ---
 
 ## Run Locally
 
 ```bash
+cp .env.example .env   # fill in random JWT secrets
+docker compose up -d   # start PostgreSQL and Redis
 pnpm install
 pnpm dev
 ```

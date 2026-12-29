@@ -2,10 +2,11 @@
 
 import jwt from "jsonwebtoken";
 import { z } from "zod";
+import { env } from "../config/env.js";
 import type { AuthUser } from "../types/express.js";
 
-const ACCESS_SECRET = process.env.JWT_ACCESS_SECRET ?? "dev-access-secret-change-me";
-const REFRESH_SECRET = process.env.JWT_REFRESH_SECRET ?? "dev-refresh-secret-change-me";
+const ACCESS_SECRET = env.jwtAccessSecret;
+const REFRESH_SECRET = env.jwtRefreshSecret;
 
 const AuthUserSchema = z.object({
     sub: z.string(),
